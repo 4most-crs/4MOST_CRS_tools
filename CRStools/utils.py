@@ -669,6 +669,41 @@ def _get_galactic_plane(rot=120):
     return ra[index_galactic], dec[index_galactic]
 
 
+def _get_galactic_disc(rot=120, b_width=10):
+    """
+    Galactic disc edges in ICRS coordinates, as two stripes at ±b_width around the galactic plane.
+
+    Parameters
+    ----------
+    rot : float
+        Rotation of the R.A. axis for sky visualisation plot. In DESI, it should be rot=120.
+    b_width : float
+        Half-width of the galactic disc in galactic latitude (degrees). Default is 10 deg.
+
+    Returns
+    -------
+    ra_north, dec_north : float arrays
+        Ordered RA/Dec of the northern disc edge (b = +b_width).
+    ra_south, dec_south : float arrays
+        Ordered RA/Dec of the southern disc edge (b = -b_width).
+    """
+    l = np.linspace(0, 2 * np.pi, 200) * u.radian
+
+    def _edge(b_deg):
+        sc_tmp = SkyCoord(l=l, b=np.full(200, b_deg) * u.degree, frame='galactic', distance=1 * u.Mpc)
+        sc_icrs = sc_tmp.transform_to('icrs')
+        ra = sc_icrs.ra.degree - rot
+        dec = sc_icrs.dec.degree
+        ra[ra > 180] -= 360
+        ra = -ra
+        idx = np.argsort(sc_icrs.ra.wrap_at((180 + rot) * u.deg).degree)
+        return ra[idx], dec[idx]
+
+    ra_north, dec_north = _edge(b_width)
+    ra_south, dec_south = _edge(-b_width)
+    return ra_north, dec_north, ra_south, dec_south
+
+
 def _get_ecliptic_plane(rot=120):
     """ Same than _get_galactic_coordinates but for the ecliptic plane in IRCS coordiantes"""
     ecliptic_plane_tmp = SkyCoord(lon=np.linspace(0, 2 * np.pi, 200) * u.radian, lat=np.zeros(200) * u.radian, distance=1 * u.Mpc, frame='heliocentrictrueecliptic')
@@ -721,7 +756,7 @@ def _get_sgr_stream(rot=120):
     return ra_bottom[index_sgr_bottom], dec_bottom[index_sgr_bottom], ra_top[index_sgr_top], dec_top[index_sgr_top]
 
 
-def plot_moll(hmap, whmap=None, min=None, max=None, nest=False, title='', label=r'[$\#$ deg$^{-2}$]', filename=None, show=True, mask_dir=None, euclid_fp=False, stardens=False, lsst_fp=False, desi_footprint_ext=False, des_footprint=False, galactic_plane=True, ecliptic_plane=False, sgr_plane=False, stream_plane=False, show_legend=True, fourmost_footprint=False, desi_footprint=False, qso_dr10_fp=False, atlas_fp=False, qso_fp=False, rot=115, projection='mollweide', figsize=(11.0/1.5, 7.0/1.5), xpad=.5, labelpad=5, xlabel_labelpad=7.0, ycb_pos=-0.07, cmap='RdYlBu_r', ticks=None, tick_labels=None, fontsize=10, fontsize_legend=7):
+def plot_moll(hmap, whmap=None, min=None, max=None, nest=False, title='', label=r'[$\#$ deg$^{-2}$]', filename=None, show=True, mask_dir=None, galactic_disc=False, euclid_fp=False, stardens=False, lsst_fp=False, desi_footprint_ext=False, des_footprint=False, galactic_plane=True, ecliptic_plane=False, sgr_plane=False, stream_plane=False, show_legend=True, fourmost_footprint=False, desi_footprint=False, qso_dr10_fp=False, atlas_fp=False, qso_fp=False, rot=115, projection='mollweide', figsize=(11.0/1.5, 7.0/1.5), xpad=.5, labelpad=5, xlabel_labelpad=7.0, ycb_pos=-0.07, cmap='RdYlBu_r', ticks=None, tick_labels=None, fontsize=10, fontsize_legend=7):
     """
     From E. Chaussidon
     Plot an healpix map in nested scheme with a specific projection.
@@ -821,7 +856,14 @@ def plot_moll(hmap, whmap=None, min=None, max=None, nest=False, title='', label=
 
     if galactic_plane:
         ra, dec = _get_galactic_plane(rot=rot)
-        ax.plot(np.radians(ra), np.radians(dec), linestyle='-', linewidth=0.8, color='black', label='Galactic plane')
+        ax.plot(np.radians(ra), np.radians(dec), linestyle='-', linewidth=0.6, color='black',  alpha=0.5) #,label='Galactic plane')
+
+    if galactic_disc:
+        ra_n, dec_n, ra_s, dec_s = _get_galactic_disc(rot=rot, b_width=10)
+        ra_poly = np.concatenate([ra_n, ra_s[::-1]])
+        dec_poly = np.concatenate([dec_n, dec_s[::-1]])
+        ax.fill(np.radians(ra_poly), np.radians(dec_poly), color='grey', alpha=0.2, zorder=1)
+
     if ecliptic_plane:
         ra, dec = _get_ecliptic_plane(rot=rot)
         ax.plot(np.radians(ra), np.radians(dec), linestyle=':', linewidth=0.8, color='slategrey', label='Ecliptic plane')
