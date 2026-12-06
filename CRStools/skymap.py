@@ -52,6 +52,10 @@ except ImportError:          # plotastro only sets the style; everything works w
     pa = None
 
 MASK_DIR = _P(__file__).resolve().parent / 'mask_fp'
+DATA_DIR = _P(__file__).resolve().parent / 'data'
+# Gaia stellar density (STARDENS, stars/deg2, HEALPix NESTED nside 128, full sky),
+# from the Legacy Surveys DR10 pixweight map.
+STARDENS_FILE = 'pixweight-dr10-128-new.fits'
 
 # Centre RA [deg] each polygon file was saved with (see module docstring).
 POLYGON_CENTRES = {
@@ -273,6 +277,16 @@ def euclid_footprint(dr='full', mask_dir=None):
     return euclid_coverage(int(dr), mask_dir) > 0
 
 
+def gaia_star_density(data_dir=None):
+    """Gaia stellar density [stars/deg2] as a HEALPix map (NESTED, nside 128).
+
+    The STARDENS column of the Legacy Surveys DR10 pixweight map in ``data/``
+    (full sky: Milky Way disc and bulge, LMC, SMC stand out).
+    """
+    import fitsio
+    return fitsio.read(_P(data_dir or DATA_DIR) / STARDENS_FILE, columns=['STARDENS'])['STARDENS']
+
+
 def in_euclid(ra, dec, dr='full', mask_dir=None):
     """True for (RA, Dec) [deg] inside the Euclid footprint (see `euclid_footprint`)."""
     m = euclid_footprint(dr, mask_dir)
@@ -456,6 +470,8 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
               galactic_plane=True, galactic_disc=False, b_width=10, ecliptic_plane=False,
               sgr_plane=False, stream_plane=False,
               # survey footprints
+              stardens=False, stardens_range=(5000, 30000), stardens_cmap='binary',
+              stardens_alpha=0.6,
               lsst_fp=False, lsst_regions=None, lsst_outline=True,
               full_crs_fp=False, fourmost_footprint=False, fourmost_dec_cut=False,
               qso_fp=False, qso_dr10_fp=False, atlas_fp=False,
@@ -489,6 +505,11 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
                     are not drawn (the patchy edges of the maps); 0 draws all.
     fourmost_dec_cut : use the 4MOST NGC footprint cut at Dec < 20.
     b_width       : half-width [deg] of the shaded Galactic disc.
+    stardens      : draw the Gaia stellar density (Milky Way, LMC, SMC) as a grey
+                    background, from `gaia_star_density()`. Off by default.
+    stardens_range: (min, max) stars/deg2 of the colour scale; pixels below min are
+                    left transparent, so only the dense regions show.
+    stardens_cmap, stardens_alpha : its colour map and opacity.
 
     hmap / whmap  : HEALPix map (or weighted map, plotted as whmap/hmap); pixels <= 0 are masked.
     rot           : RA [deg] at the map centre.
@@ -545,6 +566,15 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
             if tick_labels is not None:
                 cb.ax.set_xticklabels(tick_labels)
             cb.ax.tick_params(size=0)
+
+    # --- Gaia stars (background) ------------------------------------------
+    if stardens:
+        lo, hi = stardens_range
+        x_edges, y_edges, _, _, val = healpix_on_grid(gaia_star_density(), rot, nest=True)
+        mesh_layer(ax, x_edges, y_edges, np.ma.masked_less(val, lo), stardens_alpha,
+                   cmap=stardens_cmap, vmin=lo, vmax=hi, zorder=0.5)
+        add_legend(Patch(facecolor=mpl.colormaps[stardens_cmap](0.7), alpha=stardens_alpha,
+                         edgecolor='none'), 'Gaia stars')
 
     # --- planes -------------------------------------------------------------
     if galactic_plane:
