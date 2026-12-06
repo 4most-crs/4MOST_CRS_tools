@@ -35,6 +35,7 @@ import warnings
 
 import astropy.units as u
 import healpy as hp
+import matplotlib as mpl
 import matplotlib.lines as mlines
 import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
@@ -256,15 +257,54 @@ def healpix_on_grid(hmap, rot=0, nest=False, step=0.25):
     return x_edges, y_edges, xc, yc, hmap[pix]
 
 
+class _LayerAlpha:
+    """agg_filter that makes a whole rendered layer `alpha` transparent at once."""
+
+    def __init__(self, alpha):
+        self.alpha = alpha
+
+    def __call__(self, img, dpi):
+        img = img.copy()
+        img[..., 3] *= self.alpha
+        return img, 0, 0
+
+
+def mesh_layer(ax, x_edges, y_edges, values, alpha=1.0, **kw):
+    """pcolormesh drawn opaque, then made `alpha` transparent as one layer.
+
+    A semi-transparent pcolormesh on a Mollweide axis is not uniform: near the
+    poles the cells become slivers whose edges overlap and add up. Drawing the
+    cells opaque and applying the transparency to the finished layer avoids it.
+    The layer is rasterised (also in PDF output).
+    """
+    mesh = ax.pcolormesh(x_edges, y_edges, values, edgecolor='none', lw=0, antialiased=False,
+                         rasterized=True, **kw)
+    if alpha is not None and alpha < 1:
+        mesh.set_agg_filter(_LayerAlpha(alpha))
+    return mesh
+
+
+def contour_lines(xc, yc, val, level):
+    """Contour lines of a gridded map at `level`, as a list of (N, 2) arrays.
+
+    Done with contourpy, off any axes: matplotlib's own contour() on a
+    Mollweide axis returns one compound path, and the projection joins its
+    pieces with straight lines across the map.
+    """
+    import contourpy
+    return [seg for seg in contourpy.contour_generator(xc, yc, val).lines(level) if len(seg) >= 2]
+
+
 def plot_healpix_region(ax, mask, rot, color, nest=False, alpha=0.25, outline=True, lw=0.8,
                         zorder=0, step=0.25):
     """Fill (and outline) the True pixels of a boolean HEALPix map."""
-    _, _, xc, yc, val = healpix_on_grid(np.asarray(mask, dtype=float), rot, nest, step)
+    x_edges, y_edges, xc, yc, val = healpix_on_grid(np.asarray(mask, dtype=float), rot, nest, step)
     if alpha:
-        ax.contourf(xc, yc, val, levels=[0.5, 1.5], colors=[color], alpha=alpha, zorder=zorder,
-                    antialiased=True)
+        mesh_layer(ax, x_edges, y_edges, np.ma.masked_less(val, 0.5), alpha,
+                   cmap=mpl.colors.ListedColormap([color]), vmin=0, vmax=1, zorder=zorder)
     if outline:
-        ax.contour(xc, yc, val, levels=[0.5], colors=[color], linewidths=lw, zorder=zorder + 0.1)
+        for seg in contour_lines(xc, yc, val, 0.5):
+            ax.plot(seg[:, 0], seg[:, 1], color=color, lw=lw, zorder=zorder + 0.1)
 
 
 # ---------------------------------------------------------------------------
@@ -414,9 +454,8 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
         with np.errstate(invalid='ignore'):
             m = np.where(np.isfinite(m) & (m > 0) & (m != hp.UNSEEN), m, np.nan)
         x_edges, y_edges, _, _, val = healpix_on_grid(m, rot, nest)
-        mesh = ax.pcolormesh(x_edges, y_edges, np.ma.masked_invalid(val), vmin=min, vmax=max,
-                             cmap=cmap, edgecolor='none', lw=0, zorder=1, alpha=hmap_alpha,
-                             rasterized=True)
+        mesh = mesh_layer(ax, x_edges, y_edges, np.ma.masked_invalid(val), hmap_alpha, vmin=min,
+                          vmax=max, cmap=cmap, zorder=1)
         if show_cbar and label is not None:
             from mpl_toolkits.axes_grid1.inset_locator import inset_axes
             ax_cb = inset_axes(ax, width='30%', height='4%', loc='lower left',
@@ -578,9 +617,7 @@ def polygon_from_healpix(hmap, ra_center, threshold=0.1, nest=False, cap=None, n
         in_sgc = healpix_in_sgc(nside, nest=nest)
         m = np.where(in_sgc if cap.lower() == 'sgc' else ~in_sgc, m, 0)
     _, _, xc, yc, val = healpix_on_grid(m, ra_center, nest, step)
-    cs = plt.figure().add_subplot().contour(xc, yc, val, levels=[threshold])
-    plt.close(cs.axes.figure)
-    paths = [p for p in cs.allsegs[0] if len(p) >= 3]
+    paths = [p for p in contour_lines(xc, yc, val, threshold) if len(p) >= 3]
     if not paths:
         raise ValueError('nothing above threshold')
     # equal-area size (x, sin y) to rank pieces
