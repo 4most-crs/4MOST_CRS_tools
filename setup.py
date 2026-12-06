@@ -17,7 +17,7 @@ setup(name=package_basename,
       description='Tools for 4MOST-CRS work',
       license='GPLv3',
       url='https://github.com/4most-crs/4MOST_CRS_tools',
-      install_requires=['matplotlib', 'numpy', 'healpy', 'astropy', 'scikit-learn'],
+      install_requires=['matplotlib', 'numpy', 'healpy', 'astropy', 'scikit-learn', 'plotastro'],
       #package_data={package_basename: ['*.mplstyle', 'data/*']},
       packages=[package_basename]
 )
