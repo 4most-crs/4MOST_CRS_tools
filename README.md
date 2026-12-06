@@ -20,7 +20,8 @@ showcase notebook is `CRStools/skymap_showcase.ipynb`.
 from CRStools import skymap as sm
 fig, ax = sm.skymap_axes()
 ax, handles, labels, _ = sm.plot_moll(ax=ax, rot=100, galactic_disc=True, lsst_fp=True,
-                                      full_crs_fp=True, desi_footprint=True, euclid_fp=3)
+                                      full_crs_fp=True, desi_footprint=True,
+                                      euclid_fp='full', fill_scale=0.6)
 fig.legend(handles, labels, loc='outside lower center', ncol=4)
 
 sm.in_polygon(ra, dec, ['full_crs_ngc_footprint.npy', 'full_crs_sgc_footprint.npy'])
@@ -32,6 +33,11 @@ sm.in_lsst(ra, dec, regions='wfd')
   written by `scripts/make_lsst_footprint.py`; rerun that script when Rubin updates its footprint.
   `lsst_regions='wfd'` keeps only the Wide-Fast-Deep regions.
 * **Euclid.** `mask_fp/euclid_wide_dr_nside512.npz` holds the Wide Survey DR1–3 coverage.
+  `euclid_fp='full'` draws the whole footprint (union of DR1–3), `'dr'` each release in its own
+  colour, `1`/`2`/`3` the area up to that release; `euclid_outline` turns the boundary on or off.
+  `euclid_footprint()` and `in_euclid()` give the mask.
+* **Opacity.** `fill_scale=0.5` halves the opacity of every filled footprint;
+  `fill_alpha={'LSST': 0.2}` sets single ones (defaults in `skymap.FILL_ALPHA`).
 * **Polygon centres.** The `mask_fp/*.npy` polygons are stored in map coordinates for a centre RA
   that differs between files (0°, 110° or 115°). `skymap.POLYGON_CENTRES` records the centre of
   each file, and every function uses it. When adding a polygon (see `polygon_from_healpix` and

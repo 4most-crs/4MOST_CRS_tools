@@ -99,6 +99,9 @@ COLORS_SURVEY = {
     'DESI_ext': _C['lightblue'],
     'DES': _C['pink'],
     'euclid': _C['orange'],
+    # Euclid data releases (euclid_fp='dr'): pastel fills, dark outlines (unlike ACT red / SPT blue)
+    'euclid_dr1': '#fbb4ae', 'euclid_dr2': '#b3cde3', 'euclid_dr3': '#ccebc5',
+    'euclid_dr1_edge': '#b2182b', 'euclid_dr2_edge': '#2166ac', 'euclid_dr3_edge': '#1b7837',
     'LSST': _C['lightorange'],
     'LSST_edge': _C['orange'],
     'qso': _C['pink'],
@@ -108,6 +111,19 @@ COLORS_SURVEY = {
     'fourhs': 'olivedrab',
     'SPT3G': _C['blue'],
     'act': _C['red'],
+}
+
+# Default opacity of each filled footprint in plot_moll; change one with
+# plot_moll(fill_alpha={'LSST': 0.2}) or all at once with plot_moll(fill_scale=0.5).
+FILL_ALPHA = {
+    'LSST': 0.35,
+    'euclid': 0.3,
+    'euclid_dr': 0.6,
+    'CRS': 0.1,
+    'waves': 0.2,
+    'act': 0.05,
+    'SPT3G': 0.15,
+    'galactic_disc': 0.2,
 }
 
 
@@ -241,6 +257,25 @@ def euclid_coverage(dr=3, mask_dir=None):
     return f[f'WIDE_SURVEY_DR{dr}'] / float(f['denominator'])
 
 
+def euclid_footprint(dr='full', mask_dir=None):
+    """Euclid Wide Survey footprint as a boolean HEALPix map (NESTED, nside 512).
+
+    dr : 'full' -> union of DR1, DR2 and DR3 (the whole footprint on file);
+         1, 2 or 3 -> the area released by that DR (each release contains the
+         previous ones, so 'full' and 3 are the same area today).
+    """
+    if dr == 'full':
+        return np.logical_or.reduce([euclid_coverage(r, mask_dir) > 0 for r in (1, 2, 3)])
+    return euclid_coverage(int(dr), mask_dir) > 0
+
+
+def in_euclid(ra, dec, dr='full', mask_dir=None):
+    """True for (RA, Dec) [deg] inside the Euclid footprint (see `euclid_footprint`)."""
+    m = euclid_footprint(dr, mask_dir)
+    return m[hp.ang2pix(hp.npix2nside(m.size), np.atleast_1d(ra), np.atleast_1d(dec), lonlat=True,
+                        nest=True)]
+
+
 def healpix_on_grid(hmap, rot=0, nest=False, step=0.25):
     """Sample a HEALPix map on a regular map-coordinate grid.
 
@@ -295,16 +330,32 @@ def contour_lines(xc, yc, val, level):
     return [seg for seg in contourpy.contour_generator(xc, yc, val).lines(level) if len(seg) >= 2]
 
 
+def _loop_area(seg):
+    """Area [deg2] enclosed by a closed line in map coordinates (NaN if not closed)."""
+    if not np.allclose(seg[0], seg[-1]):
+        return np.nan
+    x, s = seg[:, 0], np.sin(seg[:, 1])
+    return abs(np.sum(x[:-1] * np.diff(s) - np.diff(x) * s[:-1])) / 2 * np.degrees(1) ** 2
+
+
 def plot_healpix_region(ax, mask, rot, color, nest=False, alpha=0.25, outline=True, lw=0.8,
-                        zorder=0, step=0.25):
-    """Fill (and outline) the True pixels of a boolean HEALPix map."""
+                        zorder=0, step=0.25, edgecolor=None, min_area=0):
+    """Fill (and outline) the True pixels of a boolean HEALPix map.
+
+    alpha     : fill opacity (0 or None: no fill).
+    outline   : draw the boundary, in `edgecolor` (default `color`).
+    min_area  : leave out boundary loops enclosing less than this [deg2]: the
+                small holes and islands of a patchy map (the fill keeps them).
+    """
     x_edges, y_edges, xc, yc, val = healpix_on_grid(np.asarray(mask, dtype=float), rot, nest, step)
     if alpha:
         mesh_layer(ax, x_edges, y_edges, np.ma.masked_less(val, 0.5), alpha,
                    cmap=mpl.colors.ListedColormap([color]), vmin=0, vmax=1, zorder=zorder)
     if outline:
         for seg in contour_lines(xc, yc, val, 0.5):
-            ax.plot(seg[:, 0], seg[:, 1], color=color, lw=lw, zorder=zorder + 0.1)
+            if min_area and _loop_area(seg) < min_area:
+                continue
+            ax.plot(seg[:, 0], seg[:, 1], color=edgecolor or color, lw=lw, zorder=zorder + 0.1)
 
 
 # ---------------------------------------------------------------------------
@@ -357,7 +408,8 @@ def sky_line(lat, frame, rot):
     return x[order], y[order]
 
 
-def plot_galactic_disc(ax, rot, b_width=10, color='grey', alpha=0.2, zorder=1):
+def plot_galactic_disc(ax, rot, b_width=10, color='grey', alpha=FILL_ALPHA['galactic_disc'],
+                       zorder=1):
     """Shade |b| < `b_width` [deg]."""
     grid = np.linspace(-np.pi, np.pi, 1441)
     upper = np.interp(grid, *sky_line(b_width, 'galactic', rot))
@@ -404,7 +456,10 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
               full_crs_fp=False, fourmost_footprint=False, fourmost_dec_cut=False,
               qso_fp=False, qso_dr10_fp=False, atlas_fp=False,
               desi_footprint=False, desi_footprint_ext=False, des_footprint=False,
-              euclid_fp=False, waves_fp=False, act_fp=False, fourhs_fp=False, spt3g_fp=False,
+              euclid_fp=False, euclid_outline=True, waves_fp=False, act_fp=False, fourhs_fp=False,
+              spt3g_fp=False,
+              # opacity of the filled footprints
+              fill_alpha=None, fill_scale=1.0, outline_min_area=3,
               # colorbar / legend / output
               show_cbar=False, label=r'[$\#$ deg$^{-2}$]', ticks=None, tick_labels=None,
               xpad=.5, labelpad=5, ycb_pos=-0.07, show_legend=False, title='', filename=None):
@@ -416,8 +471,18 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
     lsst_regions  : None = whole survey, 'wfd' = Wide-Fast-Deep only, or a list of
                     LSST_REGIONS names.
     lsst_outline  : outline the LSST region too.
-    euclid_fp     : False, or 1/2/3 (True = 3): Euclid Wide Survey up to that DR,
-                    from the HEALPix coverage map.
+    euclid_fp     : Euclid Wide Survey, from the HEALPix coverage maps:
+                    True or 'full' -> the whole footprint (union of DR1-3), one colour;
+                    'dr'           -> DR1, DR2 and DR3 in their own colours (area
+                                      first released in each);
+                    1, 2 or 3      -> the area released up to that DR, one colour.
+    euclid_outline: draw the Euclid boundary (for 'dr', the boundary of each DR).
+    fill_alpha    : dict overriding the opacity of some fills, keys as in FILL_ALPHA
+                    ('LSST', 'euclid', 'euclid_dr', 'CRS', 'waves', 'act', 'SPT3G',
+                    'galactic_disc'); e.g. {'LSST': 0.15}.
+    fill_scale    : multiplies every fill opacity (0.5 = everything half as opaque).
+    outline_min_area : boundary loops of LSST/Euclid enclosing less than this [deg2]
+                    are not drawn (the patchy edges of the maps); 0 draws all.
     fourmost_dec_cut : use the 4MOST NGC footprint cut at Dec < 20.
     b_width       : half-width [deg] of the shaded Galactic disc.
 
@@ -430,6 +495,15 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
     """
     mask_dir = _P(mask_dir or MASK_DIR)
     handles, labels = [], []
+    unknown = set(fill_alpha or {}) - set(FILL_ALPHA)
+    if unknown:
+        raise ValueError(f'fill_alpha keys {unknown} not in {tuple(FILL_ALPHA)}')
+
+    def alpha(key):
+        return float(np.clip({**FILL_ALPHA, **(fill_alpha or {})}[key] * fill_scale, 0, 1))
+
+    def region_handle(color, a, edgecolor=None, lw=0.8):
+        return Patch(facecolor=mpl.colors.to_rgba(color, a), edgecolor=edgecolor or 'none', lw=lw)
 
     def add_legend(handle, text):
         handles.append(handle)
@@ -438,10 +512,10 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
     def line(color, **kw):
         return mlines.Line2D([], [], color=color, **kw)
 
-    def polygons(names, color, legend, lw=1.0, zorder=3, fill_alpha=None, ls='-'):
+    def polygons(names, color, legend, lw=1.0, zorder=3, fill=None, ls='-'):
         for name in names:
             plot_polygon(ax, *load_polygon(name, rot, mask_dir), color=color, lw=lw, ls=ls,
-                         zorder=zorder, fill_alpha=fill_alpha)
+                         zorder=zorder, fill_alpha=alpha(fill) if fill else None)
         add_legend(line(color, lw=lw, ls=ls), legend)
 
     if ax is None:
@@ -472,7 +546,7 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
     if galactic_plane:
         ax.plot(*sky_line(0, 'galactic', rot), ls='-', lw=0.6, color='black', alpha=0.5)
     if galactic_disc:
-        plot_galactic_disc(ax, rot, b_width=b_width)
+        plot_galactic_disc(ax, rot, b_width=b_width, alpha=alpha('galactic_disc'))
     if ecliptic_plane:
         ax.plot(*sky_line(0, 'ecliptic', rot), ls=':', lw=0.8, color='slategrey')
         add_legend(line('slategrey', ls=':', lw=0.8), 'Ecliptic plane')
@@ -485,24 +559,38 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
 
     # --- survey footprints --------------------------------------------------
     if lsst_fp:
+        edge = COLORS_SURVEY['LSST_edge'] if lsst_outline else None
         plot_healpix_region(ax, lsst_footprint(lsst_regions, mask_dir), rot, COLORS_SURVEY['LSST'],
-                            alpha=0.35, outline=False, zorder=0)
-        if lsst_outline:
-            plot_healpix_region(ax, lsst_footprint(lsst_regions, mask_dir), rot,
-                                COLORS_SURVEY['LSST_edge'], alpha=0, lw=0.6, zorder=0)
+                            alpha=alpha('LSST'), outline=lsst_outline, edgecolor=edge, lw=0.6,
+                            zorder=0, min_area=outline_min_area)
         text = 'LSST' if lsst_regions is None else (
             'LSST WFD' if isinstance(lsst_regions, str) and lsst_regions.lower() == 'wfd'
             else 'LSST (' + ', '.join(np.atleast_1d(lsst_regions)) + ')')
-        add_legend(Patch(facecolor=COLORS_SURVEY['LSST'], alpha=0.6,
-                         edgecolor=COLORS_SURVEY['LSST_edge'] if lsst_outline else 'none', lw=0.6),
-                   text)
+        add_legend(region_handle(COLORS_SURVEY['LSST'], alpha('LSST'), edge, lw=0.6), text)
 
-    if euclid_fp:
-        dr = 3 if euclid_fp is True else int(euclid_fp)
-        plot_healpix_region(ax, euclid_coverage(dr, mask_dir) > 0, rot, COLORS_SURVEY['euclid'],
-                            nest=True, alpha=0.2, lw=0.8, zorder=2)
-        add_legend(Patch(facecolor=COLORS_SURVEY['euclid'], alpha=0.4,
-                         edgecolor=COLORS_SURVEY['euclid'], lw=0.8), f'Euclid DR{dr}')
+    if euclid_fp is not False and euclid_fp is not None:
+        if isinstance(euclid_fp, str) and euclid_fp.lower() == 'dr':
+            # the area first released in DR1, DR2, DR3 (each release contains the previous ones)
+            covered = [euclid_footprint(r, mask_dir) for r in (1, 2, 3)]
+            for r, (now, before) in enumerate(zip(covered, [None] + covered[:-1]), start=1):
+                shell = now if before is None else now & ~before
+                plot_healpix_region(ax, shell, rot, COLORS_SURVEY[f'euclid_dr{r}'], nest=True,
+                                    alpha=alpha('euclid_dr'), outline=False, zorder=2)
+            for r, m in enumerate(covered, start=1):
+                edge = COLORS_SURVEY[f'euclid_dr{r}_edge'] if euclid_outline else None
+                if euclid_outline:
+                    plot_healpix_region(ax, m, rot, edge, nest=True, alpha=0, lw=0.7, zorder=2,
+                                        min_area=outline_min_area)
+                add_legend(region_handle(COLORS_SURVEY[f'euclid_dr{r}'], alpha('euclid_dr'), edge, 0.7),
+                           f'Euclid DR{r}')
+        else:
+            dr = 'full' if euclid_fp is True or euclid_fp == 'full' else int(euclid_fp)
+            color = COLORS_SURVEY['euclid']
+            plot_healpix_region(ax, euclid_footprint(dr, mask_dir), rot, color, nest=True,
+                                alpha=alpha('euclid'), outline=euclid_outline, lw=0.8, zorder=2,
+                                min_area=outline_min_area)
+            add_legend(region_handle(color, alpha('euclid'), color if euclid_outline else None),
+                       'Euclid' if dr == 'full' else f'Euclid DR{dr}')
 
     if qso_dr10_fp:
         polygons(['qso_dr10_sgc_poly.npy'], COLORS_SURVEY['qso_dr10'], 'CRS-DR10 QSO', zorder=10)
@@ -513,7 +601,7 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
 
     if full_crs_fp:
         polygons(['full_crs_ngc_footprint.npy', 'full_crs_sgc_footprint.npy'], COLORS_SURVEY['CRS'],
-                 '4MOST-CRS', lw=1.5, fill_alpha=0.1)
+                 '4MOST-CRS', lw=1.5, fill='CRS')
 
     if desi_footprint_ext:
         d = Table.read(mask_dir / 'DESI_ext_fp.txt', format='ascii.ecsv')
@@ -526,7 +614,7 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
     if fourmost_footprint:
         ngc = '4most_ngc_newfootprint_cut_dec20.npy' if fourmost_dec_cut else '4most_ngc_newfootprint.npy'
         polygons([ngc, '4most_sgc_newfootprint.npy'], COLORS_SURVEY['CRS'],
-                 '4MOST-CRS (BG & LRG)', lw=1.5, fill_alpha=0.1)
+                 '4MOST-CRS (BG & LRG)', lw=1.5, fill='CRS')
 
     if qso_fp:
         polygons(['atlas_ngc_poly.npy', 'qso_sgc_poly.npy'], COLORS_SURVEY['qso'],
@@ -540,11 +628,11 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
 
     if waves_fp:
         polygons(sorted(n for n in POLYGON_CENTRES if n.startswith('WAVES_')),
-                 COLORS_SURVEY['waves'], '4MOST-WAVES', zorder=6, fill_alpha=0.2)
+                 COLORS_SURVEY['waves'], '4MOST-WAVES', zorder=6, fill='waves')
 
     if act_fp:
         polygons(['act_dr6_ngc_footprint.npy', 'act_dr6_sgc_footprint.npy'], COLORS_SURVEY['act'],
-                 'ACT DR6', zorder=2, fill_alpha=0.05)
+                 'ACT DR6', zorder=2, fill='act')
 
     if desi_footprint:
         d = Table.read(mask_dir / 'desi-14k-footprint-dark.ecsv')
@@ -560,7 +648,7 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
         add_legend(line(COLORS_SURVEY['fourhs'], ls='--', lw=1.5), '4HS')
 
     if spt3g_fp:
-        polygons(['SPT-3G.npy'], COLORS_SURVEY['SPT3G'], 'SPT-3G', zorder=5, fill_alpha=0.15)
+        polygons(['SPT-3G.npy'], COLORS_SURVEY['SPT3G'], 'SPT-3G', zorder=5, fill='SPT3G')
 
     # --- axes cosmetics -----------------------------------------------------
     if show_legend and handles:
