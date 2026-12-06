@@ -310,6 +310,40 @@ def healpix_on_grid(hmap, rot=0, nest=False, step=0.25):
     return x_edges, y_edges, xc, yc, hmap[pix]
 
 
+class _GreyToAlpha:
+    """agg_filter: an opaque greyscale layer (white..black) becomes `color` with
+    opacity rising from 0 (white) to `alpha` (black), so it fades out smoothly."""
+
+    def __init__(self, color, alpha):
+        self.rgb = np.asarray(mpl.colors.to_rgb(color))
+        self.alpha = alpha
+
+    def __call__(self, img, dpi):
+        out = np.empty_like(img)
+        out[..., :3] = self.rgb
+        out[..., 3] = img[..., 3] * (1 - img[..., 0]) * self.alpha
+        return out, 0, 0
+
+
+def plot_star_density(ax, rot, lo=3000, hi=50000, smooth=1.0, color='0.15', alpha=0.8,
+                      zorder=-1, data_dir=None):
+    """Gaia stellar density as a soft grey background (the Milky Way, LMC, SMC).
+
+    Opacity rises with log(density) from 0 at `lo` to `alpha` at `hi` stars/deg2,
+    after smoothing log(density) with a Gaussian of FWHM `smooth` deg (0: none),
+    so the band fades out instead of ending in a ragged edge.
+    """
+    logd = hp.reorder(np.log10(np.clip(gaia_star_density(data_dir), 1, None)), n2r=True)
+    if smooth:
+        logd = hp.smoothing(logd, fwhm=np.radians(smooth))
+    x_edges, y_edges, _, _, val = healpix_on_grid(logd, rot)
+    t = np.clip((val - np.log10(lo)) / (np.log10(hi) - np.log10(lo)), 0, 1)
+    mesh = ax.pcolormesh(x_edges, y_edges, t, cmap='gray_r', vmin=0, vmax=1, edgecolor='none',
+                         lw=0, antialiased=False, rasterized=True, zorder=zorder)
+    mesh.set_agg_filter(_GreyToAlpha(color, alpha))
+    return mesh
+
+
 class _LayerAlpha:
     """agg_filter that makes a whole rendered layer `alpha` transparent at once."""
 
@@ -470,8 +504,8 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
               galactic_plane=True, galactic_disc=False, b_width=10, ecliptic_plane=False,
               sgr_plane=False, stream_plane=False,
               # survey footprints
-              stardens=False, stardens_range=(5000, 30000), stardens_cmap='binary',
-              stardens_alpha=0.6,
+              stardens=False, stardens_range=(3000, 50000), stardens_smooth=1.0,
+              stardens_color='0.15', stardens_alpha=0.8,
               lsst_fp=False, lsst_regions=None, lsst_outline=True,
               full_crs_fp=False, fourmost_footprint=False, fourmost_dec_cut=False,
               qso_fp=False, qso_dr10_fp=False, atlas_fp=False,
@@ -505,11 +539,12 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
                     are not drawn (the patchy edges of the maps); 0 draws all.
     fourmost_dec_cut : use the 4MOST NGC footprint cut at Dec < 20.
     b_width       : half-width [deg] of the shaded Galactic disc.
-    stardens      : draw the Gaia stellar density (Milky Way, LMC, SMC) as a grey
-                    background, from `gaia_star_density()`. Off by default.
-    stardens_range: (min, max) stars/deg2 of the colour scale; pixels below min are
-                    left transparent, so only the dense regions show.
-    stardens_cmap, stardens_alpha : its colour map and opacity.
+    stardens      : draw the Gaia stellar density (Milky Way, LMC, SMC) as a soft grey
+                    background under all footprints. Off by default.
+    stardens_range: (lo, hi) stars/deg2: transparent at lo, full `stardens_alpha` at hi
+                    (log scale), so the band fades out smoothly.
+    stardens_smooth: FWHM [deg] of the smoothing of log(density); 0 for none.
+    stardens_color, stardens_alpha : colour and maximum opacity.
 
     hmap / whmap  : HEALPix map (or weighted map, plotted as whmap/hmap); pixels <= 0 are masked.
     rot           : RA [deg] at the map centre.
@@ -569,11 +604,9 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
 
     # --- Gaia stars (background) ------------------------------------------
     if stardens:
-        lo, hi = stardens_range
-        x_edges, y_edges, _, _, val = healpix_on_grid(gaia_star_density(), rot, nest=True)
-        mesh_layer(ax, x_edges, y_edges, np.ma.masked_less(val, lo), stardens_alpha,
-                   cmap=stardens_cmap, vmin=lo, vmax=hi, zorder=0.5)
-        add_legend(Patch(facecolor=mpl.colormaps[stardens_cmap](0.7), alpha=stardens_alpha,
+        plot_star_density(ax, rot, *stardens_range, smooth=stardens_smooth, color=stardens_color,
+                          alpha=stardens_alpha)
+        add_legend(Patch(facecolor=mpl.colors.to_rgba(stardens_color, 0.6 * stardens_alpha),
                          edgecolor='none'), 'Gaia stars')
 
     # --- planes -------------------------------------------------------------

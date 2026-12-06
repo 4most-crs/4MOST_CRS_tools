@@ -36,9 +36,9 @@ sm.in_lsst(ra, dec, regions='wfd')
   `euclid_fp='full'` draws the whole footprint (union of DR1–3), `'dr'` each release in its own
   colour, `1`/`2`/`3` the area up to that release; `euclid_outline` turns the boundary on or off.
   `euclid_footprint()` and `in_euclid()` give the mask.
-* **Gaia stars.** `stardens=True` (off by default) adds the Milky Way as a grey background: the Gaia
-  stellar density (`STARDENS` in `data/pixweight-dr10-128-new.fits`), shown between
-  `stardens_range=(5000, 30000)` stars/deg2; sparser sky stays transparent.
+* **Gaia stars.** `stardens=True` (off by default) adds the Milky Way as a soft grey background: the
+  Gaia stellar density (`STARDENS` in `data/pixweight-dr10-128-new.fits`), smoothed by 1 deg, fading in
+  on a log scale over `stardens_range=(3000, 50000)` stars/deg2.
 * **Opacity.** `fill_scale=0.5` halves the opacity of every filled footprint;
   `fill_alpha={'LSST': 0.2}` sets single ones (defaults in `skymap.FILL_ALPHA`).
 * **Polygon centres.** The `mask_fp/*.npy` polygons are stored in map coordinates for a centre RA
