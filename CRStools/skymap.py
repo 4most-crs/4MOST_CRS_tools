@@ -98,7 +98,8 @@ COLORS_SURVEY = {
     'DESI': _C['lightblue'],
     'DESI_ext': _C['lightblue'],
     'DES': _C['pink'],
-    'euclid': _C['green'],   # not orange: LSST is light orange
+    # Euclid full footprint = the DR3 look (same area): pastel green fill, dark green boundary
+    'euclid': '#ccebc5', 'euclid_edge': '#1b7837',
     # Euclid data releases (euclid_fp='dr'): pastel fills, dark outlines (unlike ACT red / SPT blue)
     'euclid_dr1': '#fbb4ae', 'euclid_dr2': '#b3cde3', 'euclid_dr3': '#ccebc5',
     'euclid_dr1_edge': '#b2182b', 'euclid_dr2_edge': '#2166ac', 'euclid_dr3_edge': '#1b7837',
@@ -117,7 +118,7 @@ COLORS_SURVEY = {
 # plot_moll(fill_alpha={'LSST': 0.2}) or all at once with plot_moll(fill_scale=0.5).
 FILL_ALPHA = {
     'LSST': 0.35,
-    'euclid': 0.3,
+    'euclid': 0.6,
     'euclid_dr': 0.6,
     'CRS': 0.1,
     'waves': 0.2,
@@ -585,19 +586,19 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
                            f'Euclid DR{r}')
         else:
             dr = 'full' if euclid_fp is True or euclid_fp == 'full' else int(euclid_fp)
-            color = COLORS_SURVEY['euclid']
+            color, edge = COLORS_SURVEY['euclid'], COLORS_SURVEY['euclid_edge']
             plot_healpix_region(ax, euclid_footprint(dr, mask_dir), rot, color, nest=True,
-                                alpha=alpha('euclid'), outline=euclid_outline, lw=0.8, zorder=2,
-                                min_area=outline_min_area)
-            add_legend(region_handle(color, alpha('euclid'), color if euclid_outline else None),
+                                alpha=alpha('euclid'), outline=euclid_outline, edgecolor=edge,
+                                lw=0.7, zorder=2, min_area=outline_min_area)
+            add_legend(region_handle(color, alpha('euclid'), edge if euclid_outline else None, 0.7),
                        'Euclid' if dr == 'full' else f'Euclid DR{dr}')
 
     if qso_dr10_fp:
-        polygons(['qso_dr10_sgc_poly.npy'], COLORS_SURVEY['qso_dr10'], 'CRS-DR10 QSO', zorder=10)
+        polygons(['qso_dr10_sgc_poly.npy'], COLORS_SURVEY['qso_dr10'], 'CRS-QSO DR10', zorder=10)
 
     if atlas_fp:
         polygons(['atlas_ngc_poly.npy', 'atlas_sgc_poly.npy'], COLORS_SURVEY['qso_atlas'],
-                 'CRS-ATLAS QSO', zorder=10)
+                 'CRS-QSO ATLAS', zorder=10)
 
     if full_crs_fp:
         polygons(['full_crs_ngc_footprint.npy', 'full_crs_sgc_footprint.npy'], COLORS_SURVEY['CRS'],
