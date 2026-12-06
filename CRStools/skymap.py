@@ -121,7 +121,7 @@ COLORS_SURVEY = {
 # Default opacity of each filled footprint in plot_moll; change one with
 # plot_moll(fill_alpha={'LSST': 0.2}) or all at once with plot_moll(fill_scale=0.5).
 FILL_ALPHA = {
-    'LSST': 0.35,
+    'LSST': 0.2,
     'euclid': 0.6,
     'euclid_dr': 0.6,
     'CRS': 0.1,
@@ -605,9 +605,7 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
     # --- Gaia stars (background) ------------------------------------------
     if stardens:
         plot_star_density(ax, rot, *stardens_range, smooth=stardens_smooth, color=stardens_color,
-                          alpha=stardens_alpha)
-        add_legend(Patch(facecolor=mpl.colors.to_rgba(stardens_color, 0.6 * stardens_alpha),
-                         edgecolor='none'), 'Gaia stars')
+                          alpha=stardens_alpha)   # background only: no legend entry
 
     # --- planes -------------------------------------------------------------
     if galactic_plane:
