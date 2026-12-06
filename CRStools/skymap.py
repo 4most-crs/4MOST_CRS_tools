@@ -1,0 +1,607 @@
+"""Sky-map tools: Mollweide footprint plots and survey masks.
+
+New home of the plotting code from ``plot_foorprint_with_surveys.ipynb`` and
+of the polygon-making notebooks, kept apart from ``utils.py`` (which is left
+untouched). Nothing here imports ``utils``.
+
+    from CRStools import skymap          # or `import skymap` from CRStools/
+    fig, ax = skymap.skymap_axes()
+    ax, handles, labels, _ = skymap.plot_moll(ax=ax, rot=100, lsst_fp=True,
+                                              full_crs_fp=True, desi_footprint=True)
+
+Coordinates
+-----------
+Map coordinates are radians: x = -(RA - rot) wrapped to [-pi, pi) (East to
+the left), y = Dec. Polygons in ``mask_fp/*.npy`` are stored in the same way
+for some centre RA; that centre is not stored in the file, and the files were
+made with different centres. ``POLYGON_CENTRES`` lists the centre of every
+polygon file, each checked against independent data (target catalogues,
+published field boundaries, the Euclid and ACT HEALPix maps), and every
+function here uses it, so a polygon is always drawn where it belongs whatever
+``rot`` is. A polygon missing from the table raises an error rather than
+being guessed.
+
+HEALPix footprints
+------------------
+LSST: ``lsst_footprint_rubin_nside128.fits``, written by
+``scripts/make_lsst_footprint.py`` from the Rubin scheduler's own footprint
+(``rubin_scheduler.scheduler.utils.get_current_footprint``): one region code
+per pixel, names in ``LSST_REGIONS``.
+Euclid: ``euclid_wide_dr_nside512.npz``, the fractional coverage of the Wide
+Survey DR1, DR2 and DR3 (nested ordering, stored as uint8 in units of 1/24).
+"""
+from pathlib import Path as _P
+import warnings
+
+import astropy.units as u
+import healpy as hp
+import matplotlib.lines as mlines
+import matplotlib.patheffects as pe
+import matplotlib.pyplot as plt
+import numpy as np
+from astropy.coordinates import SkyCoord
+from astropy.io import fits
+from astropy.table import Table
+from matplotlib.patches import Patch, Polygon
+from matplotlib.path import Path
+
+try:
+    import plotastro as pa
+except ImportError:          # plotastro only sets the style; everything works without it
+    pa = None
+
+MASK_DIR = _P(__file__).resolve().parent / 'mask_fp'
+
+# Centre RA [deg] each polygon file was saved with (see module docstring).
+POLYGON_CENTRES = {
+    'qso_dr10_sgc_poly.npy': 0,
+    'qso_sgc_poly.npy': 0,
+    'atlas_ngc_poly.npy': 115,
+    'atlas_sgc_poly.npy': 115,
+    'full_crs_ngc_footprint.npy': 115,
+    'full_crs_sgc_footprint.npy': 115,
+    '4most_ngc_newfootprint.npy': 115,
+    '4most_ngc_newfootprint_cut_dec20.npy': 115,
+    '4most_sgc_newfootprint.npy': 115,
+    '4most_sgc_oldfootprint.npy': 115,
+    'act_dr6_ngc_footprint.npy': 115,
+    'act_dr6_sgc_footprint.npy': 115,
+    'SPT-3G.npy': 110,
+    'WAVES_wide_NGC.npy': 110,
+    'WAVES_wide_SGC.npy': 110,
+    'WAVES_ddf_WD01.npy': 110,
+    'WAVES_ddf_WD02.npy': 110,
+    'WAVES_ddf_WD03.npy': 110,
+    'WAVES_ddf_WD10.npy': 110,
+    'euclid_ngc_high_footprint.npy': 110,
+    'euclid_ngc_low_footprint.npy': 110,
+    'euclid_sgc_high_footprint.npy': 110,
+    'euclid_sgc_low_footprint.npy': 110,
+}
+
+LSST_FILE = 'lsst_footprint_rubin_nside128.fits'
+# Regions of the Rubin footprint; the code in the map is the index + 1 (0 = not observed).
+LSST_REGIONS = ('lowdust', 'euclid_overlap', 'virgo', 'bulgy', 'LMC_SMC',
+                'nes', 'dusty_plane', 'scp')
+# The Wide-Fast-Deep part, as Rubin's metrics define it; the rest (North Ecliptic Spur,
+# Galactic plane, South Celestial Pole) gets fewer visits.
+LSST_WFD = ('lowdust', 'euclid_overlap', 'virgo', 'bulgy', 'LMC_SMC')
+
+EUCLID_FILE = 'euclid_wide_dr_nside512.npz'
+
+_C = pa.COLORS if pa is not None else {
+    'blue': '#377eb8', 'orange': '#ff7f00', 'pink': '#f781bf', 'purple': '#984ea3',
+    'red': '#e41a1c', 'lightblue': '#a2c8ec', 'lightorange': '#ffbc79'}
+COLORS_SURVEY = {
+    'CRS': 'darkblue',
+    'DESI': _C['lightblue'],
+    'DESI_ext': _C['lightblue'],
+    'DES': _C['pink'],
+    'euclid': _C['orange'],
+    'LSST': _C['lightorange'],
+    'LSST_edge': _C['orange'],
+    'qso': _C['pink'],
+    'qso_atlas': _C['purple'],
+    'qso_dr10': _C['red'],
+    'waves': _C['purple'],
+    'fourhs': 'olivedrab',
+    'SPT3G': _C['blue'],
+    'act': _C['red'],
+}
+
+
+# ---------------------------------------------------------------------------
+# projection
+# ---------------------------------------------------------------------------
+
+def wrap(x):
+    """Angles [rad] wrapped to [-pi, pi)."""
+    return np.remainder(np.asarray(x, dtype=float) + np.pi, 2 * np.pi) - np.pi
+
+
+def projection_ra(ra, ra_center=0):
+    """RA [deg] -> map x [rad] on a map centred on `ra_center`, East to the left."""
+    return -wrap(np.radians(np.asarray(ra, dtype=float) - ra_center))
+
+
+def projection_dec(dec):
+    """Dec [deg] -> map y [rad]."""
+    return np.radians(np.asarray(dec, dtype=float))
+
+
+def unprojection_ra(x, ra_center=0):
+    """Inverse of `projection_ra`: map x [rad] -> RA [deg] in [0, 360)."""
+    return np.remainder(ra_center - np.degrees(np.asarray(x, dtype=float)), 360)
+
+
+def recentre(x, ra_from, ra_to):
+    """Map x [rad] of a map centred on `ra_from` -> x on a map centred on `ra_to`."""
+    return wrap(np.asarray(x, dtype=float) + np.radians(ra_to - ra_from))
+
+
+# ---------------------------------------------------------------------------
+# polygons
+# ---------------------------------------------------------------------------
+
+def polygon_centre(name):
+    """Centre RA the polygon file `name` was saved with (see POLYGON_CENTRES)."""
+    name = _P(name).name
+    if name not in POLYGON_CENTRES:
+        raise KeyError(f'{name}: stored centre unknown. Add it to skymap.POLYGON_CENTRES '
+                       '(the ra_center used when the file was made).')
+    return POLYGON_CENTRES[name]
+
+
+def load_polygon(name, rot=None, mask_dir=None, ra_center=None):
+    """Vertices (x, y) [rad] of a polygon file, re-centred on `rot`.
+
+    `name` is a file in `mask_dir` (default ``mask_fp/``) or a path. `rot=None`
+    returns the vertices as stored. `ra_center` overrides POLYGON_CENTRES.
+    """
+    path = _P(name) if _P(name).is_file() else _P(mask_dir or MASK_DIR) / name
+    xy = np.asarray(np.load(path, allow_pickle=True), dtype=float).reshape(-1, 2)
+    x, y = xy[:, 0], xy[:, 1]
+    if rot is not None:
+        x = recentre(x, polygon_centre(path) if ra_center is None else ra_center, rot)
+    return x, y
+
+
+def in_polygon(ra, dec, names, mask_dir=None):
+    """True for (RA, Dec) [deg] inside any of the polygon files `names`."""
+    names = [names] if isinstance(names, (str, _P)) else names
+    ra, dec = np.atleast_1d(ra), np.atleast_1d(dec)
+    inside = np.zeros(ra.shape, bool)
+    for name in names:
+        x, y = load_polygon(name, mask_dir=mask_dir)
+        pts = np.column_stack([projection_ra(ra, polygon_centre(name)), projection_dec(dec)])
+        inside |= Path(np.column_stack([x, y])).contains_points(pts)
+    return inside
+
+
+def plot_polygon(ax, x, y, color, lw=1.0, ls='-', zorder=2, fill_alpha=None):
+    """Outline (and optional fill) of a polygon in map coordinates [rad].
+
+    The outline is broken where it jumps across the map edge and each piece is
+    filled on its own, so nothing is drawn across the whole map.
+    """
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    jumps = np.flatnonzero(np.abs(np.diff(x)) > 1.0) + 1
+    ax.plot(np.insert(x, jumps, np.nan), np.insert(y, jumps, np.nan),
+            color=color, lw=lw, ls=ls, zorder=zorder)
+    if fill_alpha:
+        for xs, ys in zip(np.split(x, jumps), np.split(y, jumps)):
+            if len(xs) >= 3:
+                ax.add_patch(Polygon(np.column_stack([xs, ys]), closed=True, facecolor=color,
+                                     edgecolor='none', alpha=fill_alpha, zorder=zorder))
+
+
+# ---------------------------------------------------------------------------
+# HEALPix footprints
+# ---------------------------------------------------------------------------
+
+def lsst_footprint(regions=None, mask_dir=None):
+    """Rubin/LSST footprint as a boolean HEALPix map (RING, nside 128).
+
+    regions : None (whole survey), 'wfd' (Wide-Fast-Deep regions, LSST_WFD),
+              or a list of names from LSST_REGIONS.
+    """
+    codes = lsst_region_map(mask_dir)
+    if regions is None:
+        return codes > 0
+    regions = LSST_WFD if isinstance(regions, str) and regions.lower() == 'wfd' else regions
+    regions = [regions] if isinstance(regions, str) else regions
+    bad = set(regions) - set(LSST_REGIONS)
+    if bad:
+        raise ValueError(f'unknown LSST regions {bad}; choose from {LSST_REGIONS}')
+    return np.isin(codes, [LSST_REGIONS.index(r) + 1 for r in regions])
+
+
+def lsst_region_map(mask_dir=None):
+    """HEALPix map (RING) of LSST region codes: 0 outside, i + 1 for LSST_REGIONS[i]."""
+    path = _P(mask_dir or MASK_DIR) / LSST_FILE
+    with fits.open(path) as f:
+        hdr = f[1].header
+        names = tuple(hdr[f'REGION{i + 1}'] for i in range(len(LSST_REGIONS)))
+        if names != LSST_REGIONS:
+            raise ValueError(f'{path.name} regions {names} != skymap.LSST_REGIONS')
+        codes = np.asarray(f[1].data['REGION']).ravel()
+    return codes
+
+
+def in_lsst(ra, dec, regions=None, mask_dir=None):
+    """True for (RA, Dec) [deg] inside the LSST footprint (see `lsst_footprint`)."""
+    m = lsst_footprint(regions, mask_dir)
+    return m[hp.ang2pix(hp.npix2nside(m.size), np.atleast_1d(ra), np.atleast_1d(dec), lonlat=True)]
+
+
+def euclid_coverage(dr=3, mask_dir=None):
+    """Fractional coverage (0..1) of the Euclid Wide Survey DR `dr`, HEALPix NESTED nside 512."""
+    f = np.load(_P(mask_dir or MASK_DIR) / EUCLID_FILE)
+    return f[f'WIDE_SURVEY_DR{dr}'] / float(f['denominator'])
+
+
+def healpix_on_grid(hmap, rot=0, nest=False, step=0.25):
+    """Sample a HEALPix map on a regular map-coordinate grid.
+
+    Returns x_edges, y_edges, x_centres, y_centres [rad] and the values
+    (shape len(y), len(x)); feed edges to pcolormesh or centres to contour.
+    """
+    hmap = np.asarray(hmap)
+    nside = hp.npix2nside(hmap.size)
+    x_edges = np.radians(np.arange(-180, 180 + step / 2, step))
+    y_edges = np.radians(np.arange(-90, 90 + step / 2, step))
+    xc, yc = 0.5 * (x_edges[1:] + x_edges[:-1]), 0.5 * (y_edges[1:] + y_edges[:-1])
+    pix = hp.ang2pix(nside, unprojection_ra(xc, rot)[None, :], np.degrees(yc)[:, None],
+                     lonlat=True, nest=nest)
+    return x_edges, y_edges, xc, yc, hmap[pix]
+
+
+def plot_healpix_region(ax, mask, rot, color, nest=False, alpha=0.25, outline=True, lw=0.8,
+                        zorder=0, step=0.25):
+    """Fill (and outline) the True pixels of a boolean HEALPix map."""
+    _, _, xc, yc, val = healpix_on_grid(np.asarray(mask, dtype=float), rot, nest, step)
+    if alpha:
+        ax.contourf(xc, yc, val, levels=[0.5, 1.5], colors=[color], alpha=alpha, zorder=zorder,
+                    antialiased=True)
+    if outline:
+        ax.contour(xc, yc, val, levels=[0.5], colors=[color], linewidths=lw, zorder=zorder + 0.1)
+
+
+# ---------------------------------------------------------------------------
+# planes
+# ---------------------------------------------------------------------------
+
+def _sgr_to_galactic_matrix():
+    """Rotation Sgr -> Galactic (Law & Majewski 2010 Euler angles, as utils.SGR_MATRIX)."""
+    def rz(a):
+        c, s = np.cos(a), np.sin(a)
+        return np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])
+
+    def rx(a):
+        c, s = np.cos(a), np.sin(a)
+        return np.array([[1, 0, 0], [0, c, s], [0, -s, c]])
+
+    phi, theta, psi = np.radians([180 + 3.75, 90 - 13.46, 180 + 14.111534])
+    gal_to_sgr = np.diag([1., 1., -1.]) @ rz(psi) @ rx(theta) @ rz(phi)
+    return gal_to_sgr.T
+
+
+def sky_circle(lat, frame='galactic', n=720):
+    """(RA, Dec) [deg] of the line of constant latitude `lat` [deg] in `frame`.
+
+    frame : 'galactic', 'ecliptic' or 'sgr' (Sagittarius stream, Law & Majewski 2010).
+    """
+    lon = np.linspace(0, 2 * np.pi, n)
+    lat = np.full(n, np.radians(lat))
+    if frame == 'sgr':
+        v = np.array([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+        v = _sgr_to_galactic_matrix() @ v
+        lon, lat = np.arctan2(v[1], v[0]), np.arcsin(np.clip(v[2], -1, 1))
+        frame = 'galactic'
+    if frame == 'galactic':
+        c = SkyCoord(l=lon * u.rad, b=lat * u.rad, frame='galactic')
+    elif frame == 'ecliptic':
+        c = SkyCoord(lon=lon * u.rad, lat=lat * u.rad, distance=1 * u.Mpc,
+                     frame='heliocentrictrueecliptic')
+    else:
+        raise ValueError(f'unknown frame {frame!r}')
+    c = c.icrs
+    return c.ra.deg, c.dec.deg
+
+
+def sky_line(lat, frame, rot):
+    """`sky_circle` in map coordinates [rad], sorted in x (no jump across the map)."""
+    ra, dec = sky_circle(lat, frame)
+    x, y = projection_ra(ra, rot), projection_dec(dec)
+    order = np.argsort(x)
+    return x[order], y[order]
+
+
+def plot_galactic_disc(ax, rot, b_width=10, color='grey', alpha=0.2, zorder=1):
+    """Shade |b| < `b_width` [deg]."""
+    grid = np.linspace(-np.pi, np.pi, 1441)
+    upper = np.interp(grid, *sky_line(b_width, 'galactic', rot))
+    lower = np.interp(grid, *sky_line(-b_width, 'galactic', rot))
+    ax.fill_between(grid, lower, upper, color=color, alpha=alpha, lw=0, zorder=zorder)
+
+
+# ---------------------------------------------------------------------------
+# axes
+# ---------------------------------------------------------------------------
+
+def set_radec_ticklabels(ax, rot):
+    """RA labels for a map centred on `rot`; Dec labels in degrees."""
+    ra_labels = np.remainder(np.array([150, 120, 90, 60, 30, 0, -30, -60, -90, -120, -150]) + rot, 360)
+    ax.set_xticks(np.radians(np.arange(-150, 151, 30)))
+    ax.set_xticklabels([f'{lab:.0f}°' for lab in ra_labels], zorder=6,
+                       path_effects=[pe.withStroke(linewidth=2, foreground='white')])
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda y, pos: f'{np.degrees(y):.0f}°'))
+
+
+def skymap_axes(width=1.0, aspect=0.62, size='full'):
+    """Figure and Mollweide axis. With plotastro the size follows its style
+    (`size` 'full' or 'column', `width` a fraction of it)."""
+    if pa is not None:
+        figsize = pa.figsize(size, fraction=width, aspect=aspect)
+    else:
+        figsize = (7.0 * width, 7.0 * width * aspect)
+    fig = plt.figure(figsize=figsize)
+    ax = fig.add_subplot(111, projection='mollweide')
+    return fig, ax
+
+
+# ---------------------------------------------------------------------------
+# plot_moll
+# ---------------------------------------------------------------------------
+
+def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, rot=115,
+              cmap='RdYlBu_r', mask_dir=None, hmap_alpha=0.6,
+              # planes
+              galactic_plane=True, galactic_disc=False, b_width=10, ecliptic_plane=False,
+              sgr_plane=False, stream_plane=False,
+              # survey footprints
+              lsst_fp=False, lsst_regions=None, lsst_outline=True,
+              full_crs_fp=False, fourmost_footprint=False, fourmost_dec_cut=False,
+              qso_fp=False, qso_dr10_fp=False, atlas_fp=False,
+              desi_footprint=False, desi_footprint_ext=False, des_footprint=False,
+              euclid_fp=False, waves_fp=False, act_fp=False, fourhs_fp=False, spt3g_fp=False,
+              # colorbar / legend / output
+              show_cbar=False, label=r'[$\#$ deg$^{-2}$]', ticks=None, tick_labels=None,
+              xpad=.5, labelpad=5, ycb_pos=-0.07, show_legend=False, title='', filename=None):
+    """HEALPix map (optional) and survey footprints on a Mollweide sky map.
+
+    Same switches as the notebook version, plus:
+
+    lsst_fp       : draw the Rubin/LSST footprint (filled, from the scheduler map).
+    lsst_regions  : None = whole survey, 'wfd' = Wide-Fast-Deep only, or a list of
+                    LSST_REGIONS names.
+    lsst_outline  : outline the LSST region too.
+    euclid_fp     : False, or 1/2/3 (True = 3): Euclid Wide Survey up to that DR,
+                    from the HEALPix coverage map.
+    fourmost_dec_cut : use the 4MOST NGC footprint cut at Dec < 20.
+    b_width       : half-width [deg] of the shaded Galactic disc.
+
+    hmap / whmap  : HEALPix map (or weighted map, plotted as whmap/hmap); pixels <= 0 are masked.
+    rot           : RA [deg] at the map centre.
+    ax            : Mollweide axis; a new one from `skymap_axes()` if None.
+
+    Returns (ax, handles, labels, mesh); mesh is None without hmap. Legend
+    entries follow the drawing order.
+    """
+    mask_dir = _P(mask_dir or MASK_DIR)
+    handles, labels = [], []
+
+    def add_legend(handle, text):
+        handles.append(handle)
+        labels.append(text)
+
+    def line(color, **kw):
+        return mlines.Line2D([], [], color=color, **kw)
+
+    def polygons(names, color, legend, lw=1.0, zorder=3, fill_alpha=None, ls='-'):
+        for name in names:
+            plot_polygon(ax, *load_polygon(name, rot, mask_dir), color=color, lw=lw, ls=ls,
+                         zorder=zorder, fill_alpha=fill_alpha)
+        add_legend(line(color, lw=lw, ls=ls), legend)
+
+    if ax is None:
+        _, ax = skymap_axes()
+
+    # --- healpix map --------------------------------------------------------
+    mesh = None
+    if hmap is not None:
+        m = np.asarray(hmap, dtype=float) if whmap is None else np.asarray(whmap) / np.asarray(hmap)
+        with np.errstate(invalid='ignore'):
+            m = np.where(np.isfinite(m) & (m > 0) & (m != hp.UNSEEN), m, np.nan)
+        x_edges, y_edges, _, _, val = healpix_on_grid(m, rot, nest)
+        mesh = ax.pcolormesh(x_edges, y_edges, np.ma.masked_invalid(val), vmin=min, vmax=max,
+                             cmap=cmap, edgecolor='none', lw=0, zorder=1, alpha=hmap_alpha,
+                             rasterized=True)
+        if show_cbar and label is not None:
+            from mpl_toolkits.axes_grid1.inset_locator import inset_axes
+            ax_cb = inset_axes(ax, width='30%', height='4%', loc='lower left',
+                               bbox_to_anchor=(0.346, ycb_pos, 1.0, 1.0),
+                               bbox_transform=ax.transAxes, borderpad=0)
+            cb = plt.colorbar(mesh, cax=ax_cb, orientation='horizontal', ticks=ticks)
+            cb.outline.set_visible(False)
+            cb.set_label(label, x=xpad, labelpad=labelpad)
+            if tick_labels is not None:
+                cb.ax.set_xticklabels(tick_labels)
+            cb.ax.tick_params(size=0)
+
+    # --- planes -------------------------------------------------------------
+    if galactic_plane:
+        ax.plot(*sky_line(0, 'galactic', rot), ls='-', lw=0.6, color='black', alpha=0.5)
+    if galactic_disc:
+        plot_galactic_disc(ax, rot, b_width=b_width)
+    if ecliptic_plane:
+        ax.plot(*sky_line(0, 'ecliptic', rot), ls=':', lw=0.8, color='slategrey')
+        add_legend(line('slategrey', ls=':', lw=0.8), 'Ecliptic plane')
+    if sgr_plane:
+        ax.plot(*sky_line(0, 'sgr', rot), ls='--', lw=0.8, color='navy')
+        add_legend(line('navy', ls='--', lw=0.8), 'Sgr. plane')
+        if stream_plane:
+            for beta in (20, -15):
+                ax.plot(*sky_line(beta, 'sgr', rot), ls=':', lw=0.8, color='navy')
+
+    # --- survey footprints --------------------------------------------------
+    if lsst_fp:
+        plot_healpix_region(ax, lsst_footprint(lsst_regions, mask_dir), rot, COLORS_SURVEY['LSST'],
+                            alpha=0.35, outline=False, zorder=0)
+        if lsst_outline:
+            plot_healpix_region(ax, lsst_footprint(lsst_regions, mask_dir), rot,
+                                COLORS_SURVEY['LSST_edge'], alpha=0, lw=0.6, zorder=0)
+        text = 'LSST' if lsst_regions is None else (
+            'LSST WFD' if isinstance(lsst_regions, str) and lsst_regions.lower() == 'wfd'
+            else 'LSST (' + ', '.join(np.atleast_1d(lsst_regions)) + ')')
+        add_legend(Patch(facecolor=COLORS_SURVEY['LSST'], alpha=0.6,
+                         edgecolor=COLORS_SURVEY['LSST_edge'] if lsst_outline else 'none', lw=0.6),
+                   text)
+
+    if euclid_fp:
+        dr = 3 if euclid_fp is True else int(euclid_fp)
+        plot_healpix_region(ax, euclid_coverage(dr, mask_dir) > 0, rot, COLORS_SURVEY['euclid'],
+                            nest=True, alpha=0.2, lw=0.8, zorder=2)
+        add_legend(Patch(facecolor=COLORS_SURVEY['euclid'], alpha=0.4,
+                         edgecolor=COLORS_SURVEY['euclid'], lw=0.8), f'Euclid DR{dr}')
+
+    if qso_dr10_fp:
+        polygons(['qso_dr10_sgc_poly.npy'], COLORS_SURVEY['qso_dr10'], 'CRS-DR10 QSO', zorder=10)
+
+    if atlas_fp:
+        polygons(['atlas_ngc_poly.npy', 'atlas_sgc_poly.npy'], COLORS_SURVEY['qso_atlas'],
+                 'CRS-ATLAS QSO', zorder=10)
+
+    if full_crs_fp:
+        polygons(['full_crs_ngc_footprint.npy', 'full_crs_sgc_footprint.npy'], COLORS_SURVEY['CRS'],
+                 '4MOST-CRS', lw=1.5, fill_alpha=0.1)
+
+    if desi_footprint_ext:
+        d = Table.read(mask_dir / 'DESI_ext_fp.txt', format='ascii.ecsv')
+        for cap in ['NGC', 'SGC']:
+            sel = d['CAP'] == cap
+            ax.scatter(projection_ra(d['RA'][sel], rot), projection_dec(d['DEC'][sel]),
+                       color=COLORS_SURVEY['DESI_ext'], s=0.1, zorder=2, alpha=0.2)
+        add_legend(line(COLORS_SURVEY['DESI_ext'], lw=1, alpha=0.6), 'DESI-extension')
+
+    if fourmost_footprint:
+        ngc = '4most_ngc_newfootprint_cut_dec20.npy' if fourmost_dec_cut else '4most_ngc_newfootprint.npy'
+        polygons([ngc, '4most_sgc_newfootprint.npy'], COLORS_SURVEY['CRS'],
+                 '4MOST-CRS (BG & LRG)', lw=1.5, fill_alpha=0.1)
+
+    if qso_fp:
+        polygons(['atlas_ngc_poly.npy', 'qso_sgc_poly.npy'], COLORS_SURVEY['qso'],
+                 '4MOST-CRS (QSO)', lw=1.5)
+
+    if des_footprint:   # stored as (RA, Dec) in degrees, not as map coordinates
+        ra, dec = np.asarray(np.load(mask_dir / 'des_footprint.npy', allow_pickle=True), dtype=float)
+        plot_polygon(ax, projection_ra(ra, rot), projection_dec(dec), COLORS_SURVEY['DES'],
+                     lw=1, zorder=100)
+        add_legend(line(COLORS_SURVEY['DES'], lw=1), 'DES')
+
+    if waves_fp:
+        polygons(sorted(n for n in POLYGON_CENTRES if n.startswith('WAVES_')),
+                 COLORS_SURVEY['waves'], '4MOST-WAVES', zorder=6, fill_alpha=0.2)
+
+    if act_fp:
+        polygons(['act_dr6_ngc_footprint.npy', 'act_dr6_sgc_footprint.npy'], COLORS_SURVEY['act'],
+                 'ACT DR6', zorder=2, fill_alpha=0.05)
+
+    if desi_footprint:
+        d = Table.read(mask_dir / 'desi-14k-footprint-dark.ecsv')
+        for cap in ['NGC', 'SGC']:
+            sel = d['CAP'] == cap
+            plot_polygon(ax, projection_ra(d['RA'][sel], rot), projection_dec(d['DEC'][sel]),
+                         COLORS_SURVEY['DESI'], lw=1.5, zorder=2)
+        add_legend(line(COLORS_SURVEY['DESI'], lw=1.5), 'DESI')
+
+    if fourhs_fp:   # 4HS: celestial equator (Dec = 0)
+        ax.plot(np.linspace(-np.pi, np.pi, 512), np.zeros(512), ls='--', lw=1.,
+                color=COLORS_SURVEY['fourhs'], zorder=3)
+        add_legend(line(COLORS_SURVEY['fourhs'], ls='--', lw=1.5), '4HS')
+
+    if spt3g_fp:
+        polygons(['SPT-3G.npy'], COLORS_SURVEY['SPT3G'], 'SPT-3G', zorder=5, fill_alpha=0.15)
+
+    # --- axes cosmetics -----------------------------------------------------
+    if show_legend and handles:
+        ax.legend(handles, labels, ncol=2, loc='upper left', bbox_to_anchor=(0.6, 0.7, 0, 0.4))
+    set_radec_ticklabels(ax, rot)
+    ax.minorticks_off()
+    ax.grid(True, linestyle='--', linewidth=0.5, alpha=0.5)
+    if title:
+        ax.set_title(title)
+    if filename is not None:
+        if pa is not None:
+            pa.savefig(filename, fig=ax.figure, formats=('pdf', 'png'))
+        else:
+            ax.figure.savefig(f'{filename}.pdf', bbox_inches='tight')
+            ax.figure.savefig(f'{filename}.png', bbox_inches='tight', dpi=200)
+
+    return ax, handles, labels, mesh
+
+
+# ---------------------------------------------------------------------------
+# making polygons (from the polygon_from_*.ipynb notebooks)
+# ---------------------------------------------------------------------------
+
+def catalogue_to_healpix(ra, dec, nside=256, nest=False, weight=None):
+    """Counts (or summed `weight`) of objects per HEALPix pixel."""
+    pix = hp.ang2pix(nside, ra, dec, lonlat=True, nest=nest)
+    return np.bincount(pix, weights=weight, minlength=hp.nside2npix(nside)).astype(float)
+
+
+def healpix_in_sgc(nside, nest=False):
+    """True for pixels with Galactic latitude b < 0 (the SGC)."""
+    ra, dec = hp.pix2ang(nside, np.arange(hp.nside2npix(nside)), nest=nest, lonlat=True)
+    return SkyCoord(ra * u.deg, dec * u.deg).galactic.b.deg < 0
+
+
+def polygon_from_healpix(hmap, ra_center, threshold=0.1, nest=False, cap=None, nside=256,
+                         step=0.1, keep='largest'):
+    """Polygon(s) around the pixels of `hmap` above `threshold`, in map coordinates.
+
+    The map is degraded to `nside`, optionally limited to one Galactic cap
+    (`cap` = 'ngc' or 'sgc'), sampled on a `step`-degree grid of a map centred
+    on `ra_center` and contoured at `threshold` (matplotlib, no ligo.skymap
+    needed). Pick `ra_center` so the region does not cross RA = ra_center + 180,
+    or it is cut in two at the map edge.
+
+    keep : 'largest' -> one (N, 2) array; 'all' -> list of arrays, largest first.
+    Save with `save_polygon`, and add the file and `ra_center` to POLYGON_CENTRES.
+    """
+    m = np.asarray(hmap, dtype=float)
+    if hp.npix2nside(m.size) != nside:
+        m = hp.ud_grade(m, nside, order_in='NESTED' if nest else 'RING', order_out='RING')
+        nest = False
+    if cap is not None:
+        in_sgc = healpix_in_sgc(nside, nest=nest)
+        m = np.where(in_sgc if cap.lower() == 'sgc' else ~in_sgc, m, 0)
+    _, _, xc, yc, val = healpix_on_grid(m, ra_center, nest, step)
+    cs = plt.figure().add_subplot().contour(xc, yc, val, levels=[threshold])
+    plt.close(cs.axes.figure)
+    paths = [p for p in cs.allsegs[0] if len(p) >= 3]
+    if not paths:
+        raise ValueError('nothing above threshold')
+    # equal-area size (x, sin y) to rank pieces
+    area = [abs(np.sum(p[:-1, 0] * np.diff(np.sin(p[:, 1])) - np.diff(p[:, 0]) * np.sin(p[:-1, 1]))) / 2
+            for p in paths]
+    paths = [paths[i] for i in np.argsort(area)[::-1]]
+    return paths[0] if keep == 'largest' else paths
+
+
+def polygon_from_radec_box(ra_min, ra_max, dec_min, dec_max, ra_center, n_edge_pts=200):
+    """(N, 2) polygon of an RA/Dec box [deg] in map coordinates centred on `ra_center`."""
+    ra = np.concatenate([np.linspace(ra_min, ra_max, n_edge_pts), np.full(n_edge_pts, ra_max),
+                         np.linspace(ra_max, ra_min, n_edge_pts), np.full(n_edge_pts, ra_min)])
+    dec = np.concatenate([np.full(n_edge_pts, dec_min), np.linspace(dec_min, dec_max, n_edge_pts),
+                          np.full(n_edge_pts, dec_max), np.linspace(dec_max, dec_min, n_edge_pts)])
+    return np.column_stack([projection_ra(ra, ra_center), projection_dec(dec)])
+
+
+def save_polygon(path, vertices, ra_center):
+    """Save an (N, 2) polygon as .npy and say which POLYGON_CENTRES entry it needs."""
+    np.save(path, np.asarray(vertices, dtype=float))
+    name = _P(path).with_suffix('.npy').name
+    if POLYGON_CENTRES.get(name) != ra_center:
+        warnings.warn(f"add  '{name}': {ra_center},  to skymap.POLYGON_CENTRES", stacklevel=2)
