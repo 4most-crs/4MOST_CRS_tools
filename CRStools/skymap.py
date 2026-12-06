@@ -124,6 +124,9 @@ FILL_ALPHA = {
     'waves': 0.2,
     'act': 0.05,
     'SPT3G': 0.15,
+    'qso_atlas': 0.15,
+    'qso_dr10': 0.15,
+    'qso': 0.15,
     'galactic_disc': 0.2,
 }
 
@@ -480,7 +483,7 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
     euclid_outline: draw the Euclid boundary (for 'dr', the boundary of each DR).
     fill_alpha    : dict overriding the opacity of some fills, keys as in FILL_ALPHA
                     ('LSST', 'euclid', 'euclid_dr', 'CRS', 'waves', 'act', 'SPT3G',
-                    'galactic_disc'); e.g. {'LSST': 0.15}.
+                    'qso_atlas', 'qso_dr10', 'qso', 'galactic_disc'); e.g. {'LSST': 0.15}.
     fill_scale    : multiplies every fill opacity (0.5 = everything half as opaque).
     outline_min_area : boundary loops of LSST/Euclid enclosing less than this [deg2]
                     are not drawn (the patchy edges of the maps); 0 draws all.
@@ -594,11 +597,12 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
                        'Euclid' if dr == 'full' else f'Euclid DR{dr}')
 
     if qso_dr10_fp:
-        polygons(['qso_dr10_sgc_poly.npy'], COLORS_SURVEY['qso_dr10'], 'CRS-QSO DR10', zorder=10)
+        polygons(['qso_dr10_sgc_poly.npy'], COLORS_SURVEY['qso_dr10'], 'CRS-QSO DR10', zorder=10,
+                 fill='qso_dr10')
 
     if atlas_fp:
         polygons(['atlas_ngc_poly.npy', 'atlas_sgc_poly.npy'], COLORS_SURVEY['qso_atlas'],
-                 'CRS-QSO ATLAS', zorder=10)
+                 'CRS-QSO ATLAS', zorder=10, fill='qso_atlas')
 
     if full_crs_fp:
         polygons(['full_crs_ngc_footprint.npy', 'full_crs_sgc_footprint.npy'], COLORS_SURVEY['CRS'],
@@ -619,7 +623,7 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
 
     if qso_fp:
         polygons(['atlas_ngc_poly.npy', 'qso_sgc_poly.npy'], COLORS_SURVEY['qso'],
-                 '4MOST-CRS (QSO)', lw=1.5)
+                 '4MOST-CRS (QSO)', lw=1.5, fill='qso')
 
     if des_footprint:   # stored as (RA, Dec) in degrees, not as map coordinates
         ra, dec = np.asarray(np.load(mask_dir / 'des_footprint.npy', allow_pickle=True), dtype=float)
