@@ -91,14 +91,14 @@ LSST_WFD = ('lowdust', 'euclid_overlap', 'virgo', 'bulgy', 'LMC_SMC')
 EUCLID_FILE = 'euclid_wide_dr_nside512.npz'
 
 _C = pa.COLORS if pa is not None else {
-    'blue': '#377eb8', 'orange': '#ff7f00', 'pink': '#f781bf', 'purple': '#984ea3',
+    'blue': '#377eb8', 'orange': '#ff7f00', 'green': '#4daf4a', 'pink': '#f781bf', 'purple': '#984ea3',
     'red': '#e41a1c', 'lightblue': '#a2c8ec', 'lightorange': '#ffbc79'}
 COLORS_SURVEY = {
     'CRS': 'darkblue',
     'DESI': _C['lightblue'],
     'DESI_ext': _C['lightblue'],
     'DES': _C['pink'],
-    'euclid': _C['orange'],
+    'euclid': _C['green'],   # not orange: LSST is light orange
     # Euclid data releases (euclid_fp='dr'): pastel fills, dark outlines (unlike ACT red / SPT blue)
     'euclid_dr1': '#fbb4ae', 'euclid_dr2': '#b3cde3', 'euclid_dr3': '#ccebc5',
     'euclid_dr1_edge': '#b2182b', 'euclid_dr2_edge': '#2166ac', 'euclid_dr3_edge': '#1b7837',
