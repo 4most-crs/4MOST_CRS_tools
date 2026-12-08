@@ -1,3 +1,4 @@
 # figures
 *.png
 *.pdf
+CRStools/__pycache__/

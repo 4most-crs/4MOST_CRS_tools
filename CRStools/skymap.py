@@ -91,6 +91,9 @@ LSST_REGIONS = ('lowdust', 'euclid_overlap', 'virgo', 'bulgy', 'LMC_SMC',
 # The Wide-Fast-Deep part, as Rubin's metrics define it; the rest (North Ecliptic Spur,
 # Galactic plane, South Celestial Pole) gets fewer visits.
 LSST_WFD = ('lowdust', 'euclid_overlap', 'virgo', 'bulgy', 'LMC_SMC')
+# NB: Rubin's 'euclid_overlap' is NOT the LSST-Euclid overlap. It is a ~90 deg2 extension of
+# the WFD south of Dec -70 (the low-dust limit), added so the WFD reaches Euclid's southern
+# area. For the area both surveys cover, use `lsst_euclid_overlap` / plot_moll(lsst_euclid_fp=...).
 
 EUCLID_FILE = 'euclid_wide_dr_nside512.npz'
 
@@ -109,6 +112,7 @@ COLORS_SURVEY = {
     'euclid_dr1_edge': '#b2182b', 'euclid_dr2_edge': '#2166ac', 'euclid_dr3_edge': '#1b7837',
     'LSST': _C['lightorange'],
     'LSST_edge': _C['orange'],
+    'LSST_euclid': '#1f9e89', 'LSST_euclid_edge': '#0b5e52',
     'qso': _C['pink'],
     'qso_atlas': _C['purple'],
     'qso_dr10': _C['red'],
@@ -122,6 +126,7 @@ COLORS_SURVEY = {
 # plot_moll(fill_alpha={'LSST': 0.2}) or all at once with plot_moll(fill_scale=0.5).
 FILL_ALPHA = {
     'LSST': 0.2,
+    'LSST_euclid': 0.5,
     'euclid': 0.6,
     'euclid_dr': 0.6,
     'CRS': 0.1,
@@ -251,6 +256,28 @@ def lsst_region_map(mask_dir=None):
             raise ValueError(f'{path.name} regions {names} != skymap.LSST_REGIONS')
         codes = np.asarray(f[1].data['REGION']).ravel()
     return codes
+
+
+def _lsst_text(regions):
+    if regions is None:
+        return 'LSST'
+    if isinstance(regions, str) and regions.lower() == 'wfd':
+        return 'LSST WFD'
+    return 'LSST (' + ', '.join(np.atleast_1d(regions)) + ')'
+
+
+def lsst_euclid_overlap(regions='wfd', dr='full', mask_dir=None):
+    """Area inside both LSST and Euclid, as a boolean HEALPix map (NESTED, nside 512).
+
+    regions : LSST part, as in `lsst_footprint` (None = whole survey, 'wfd', or a list).
+    dr      : Euclid part, as in `euclid_footprint` ('full', 1, 2 or 3).
+    Made on Euclid's nside-512 grid; each pixel takes the LSST region of its centre.
+    Not Rubin's 'euclid_overlap' region (see the note at LSST_WFD).
+    """
+    eu = euclid_footprint(dr, mask_dir)
+    ls = lsst_footprint(regions, mask_dir)
+    ra, dec = hp.pix2ang(hp.npix2nside(eu.size), np.arange(eu.size), nest=True, lonlat=True)
+    return eu & ls[hp.ang2pix(hp.npix2nside(ls.size), ra, dec, lonlat=True)]
 
 
 def in_lsst(ra, dec, regions=None, mask_dir=None):
@@ -506,7 +533,8 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
               # survey footprints
               stardens=False, stardens_range=(3000, 50000), stardens_smooth=1.0,
               stardens_color='0.15', stardens_alpha=0.8,
-              lsst_fp=False, lsst_regions=None, lsst_outline=True,
+              lsst_fp=False, lsst_regions=None, lsst_outline=True, lsst_label=None,
+              lsst_euclid_fp=False, lsst_euclid_label=None,
               full_crs_fp=False, fourmost_footprint=False, fourmost_dec_cut=False,
               qso_fp=False, qso_dr10_fp=False, atlas_fp=False,
               desi_footprint=False, desi_footprint_ext=False, des_footprint=False,
@@ -525,6 +553,13 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
     lsst_regions  : None = whole survey, 'wfd' = Wide-Fast-Deep only, or a list of
                     LSST_REGIONS names.
     lsst_outline  : outline the LSST region too.
+    lsst_label    : legend text for the LSST footprint, e.g. 'LSST low-dust WFD';
+                    None = made from lsst_regions ('LSST', 'LSST WFD', 'LSST (lowdust)').
+    lsst_euclid_fp: draw the area inside both LSST and the full Euclid footprint
+                    (`lsst_euclid_overlap`): True = whole LSST, 'wfd' = WFD only, or a
+                    list of LSST_REGIONS names, e.g. ['lowdust']. Independent of lsst_fp
+                    and euclid_fp. (Rubin's own 'euclid_overlap' region is something else.)
+    lsst_euclid_label : legend text for it; None = e.g. 'LSST WFD $\\cap$ Euclid'.
     euclid_fp     : Euclid Wide Survey, from the HEALPix coverage maps:
                     True or 'full' -> the whole footprint (union of DR1-3), one colour;
                     'dr'           -> DR1, DR2 and DR3 in their own colours (area
@@ -532,7 +567,7 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
                     1, 2 or 3      -> the area released up to that DR, one colour.
     euclid_outline: draw the Euclid boundary (for 'dr', the boundary of each DR).
     fill_alpha    : dict overriding the opacity of some fills, keys as in FILL_ALPHA
-                    ('LSST', 'euclid', 'euclid_dr', 'CRS', 'waves', 'act', 'SPT3G',
+                    ('LSST', 'LSST_euclid', 'euclid', 'euclid_dr', 'CRS', 'waves', 'act', 'SPT3G',
                     'qso_atlas', 'qso_dr10', 'qso', 'galactic_disc'); e.g. {'LSST': 0.15}.
     fill_scale    : multiplies every fill opacity (0.5 = everything half as opaque).
     outline_min_area : boundary loops of LSST/Euclid enclosing less than this [deg2]
@@ -628,9 +663,7 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
         plot_healpix_region(ax, lsst_footprint(lsst_regions, mask_dir), rot, COLORS_SURVEY['LSST'],
                             alpha=alpha('LSST'), outline=lsst_outline, edgecolor=edge, lw=0.6,
                             zorder=0, min_area=outline_min_area)
-        text = 'LSST' if lsst_regions is None else (
-            'LSST WFD' if isinstance(lsst_regions, str) and lsst_regions.lower() == 'wfd'
-            else 'LSST (' + ', '.join(np.atleast_1d(lsst_regions)) + ')')
+        text = lsst_label if lsst_label is not None else _lsst_text(lsst_regions)
         add_legend(region_handle(COLORS_SURVEY['LSST'], alpha('LSST'), edge, lw=0.6), text)
 
     if euclid_fp is not False and euclid_fp is not None:
@@ -656,6 +689,16 @@ def plot_moll(ax=None, hmap=None, whmap=None, min=None, max=None, nest=False, ro
                                 lw=0.7, zorder=2, min_area=outline_min_area)
             add_legend(region_handle(color, alpha('euclid'), edge if euclid_outline else None, 0.7),
                        'Euclid' if dr == 'full' else f'Euclid DR{dr}')
+
+    if lsst_euclid_fp is not False and lsst_euclid_fp is not None:
+        regions = None if lsst_euclid_fp is True else lsst_euclid_fp
+        color, edge = COLORS_SURVEY['LSST_euclid'], COLORS_SURVEY['LSST_euclid_edge']
+        plot_healpix_region(ax, lsst_euclid_overlap(regions, 'full', mask_dir), rot, color,
+                            nest=True, alpha=alpha('LSST_euclid'), edgecolor=edge, lw=0.7,
+                            zorder=2.5, min_area=outline_min_area)
+        text = (lsst_euclid_label if lsst_euclid_label is not None
+                else _lsst_text(regions) + r' $\cap$ Euclid')
+        add_legend(region_handle(color, alpha('LSST_euclid'), edge, 0.7), text)
 
     if qso_dr10_fp:
         polygons(['qso_dr10_sgc_poly.npy'], COLORS_SURVEY['qso_dr10'], 'CRS-QSO DR10', zorder=10,
