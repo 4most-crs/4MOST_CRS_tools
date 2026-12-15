@@ -400,7 +400,7 @@ def is_in_DES(ra, dec, polygon_dir=None):
     polygon =   (np.load(os.path.join(polygon_dir, 'des_footprint.npy'), allow_pickle=True).T)
     return polygon.contains_points(np.array([ra, dec]).T)
 
-def get_4most_s8foot(ra, dec, regions=['ngc', 'sgc'], if_deg=True, polygon_dir=None):
+def get_4most_s8foot(ra, dec, regions=['ngc', 'sgc'], survey=None, if_deg=True, polygon_dir=None, use_old_fp=False):
     """Return a mask selecting positions in the 4MOST S8 footprint.
 
     Parameters
@@ -410,6 +410,10 @@ def get_4most_s8foot(ra, dec, regions=['ngc', 'sgc'], if_deg=True, polygon_dir=N
     regions : str or iterable of str, optional
         Galactic caps to include. Use "ngc", "sgc", or both (the default).
         Cap names are case-insensitive.
+    survey : str or None, optional
+        Survey to include. Use "lrg", "bg", or None for both (the default).
+        Survey names are case-insensitive. An unrecognized survey name issues
+        a warning and selects both surveys.
     if_deg : bool, optional
         Pass equatorial coordinates in degrees when True (the default).
         When False, pass radians in the polygon frame, with right ascension
@@ -417,6 +421,11 @@ def get_4most_s8foot(ra, dec, regions=['ngc', 'sgc'], if_deg=True, polygon_dir=N
     polygon_dir : str or os.PathLike or None, optional
         Directory containing the polygon files. Defaults to the package's
         `mask_fp` directory.
+    use_old_fp : bool, optional
+        Select legacy files named `4most_{region}_newfootprint.npy` when True.
+        The default, False, selects V2 files named
+        `4most_{region}_{survey}_newfootprint_v2.npy` for a single survey or
+        `4most_{region}_newfootprint_v2.npy` for both surveys.
 
     Returns
     -------
@@ -439,8 +448,24 @@ def get_4most_s8foot(ra, dec, regions=['ngc', 'sgc'], if_deg=True, polygon_dir=N
     mask = np.ones_like(ra) == 0
     regions = [regions] if isinstance(regions, str) else regions
 
+    surv = "" if survey is None else survey.lower()
+    if survey is not None and surv not in ["lrg", "bg"]:
+        warnings.warn(
+            f'Unrecognized survey {survey!r}. Use "lrg" or "bg". '
+            "Using the combined LRG and BG footprint.",
+            stacklevel=2,
+        )
+        surv = ""
+
+    survey_suffix = f"_{surv}" if surv else ""
     for reg in regions:
-        polygon = Path(np.load(os.path.join(polygon_dir,f'4most_{reg.lower()}_newfootprint.npy'), allow_pickle=True))
+        if use_old_fp:
+            filename = f"4most_{reg.lower()}_newfootprint.npy"
+        else:
+            filename = f"4most_{reg.lower()}{survey_suffix}_newfootprint_v2.npy"
+
+        polygon = Path(np.load(os.path.join(polygon_dir, filename), allow_pickle=True))
+
         m = polygon.contains_points(np.array([ra,dec]).T)
         m &= dec < np.radians(-20)
         mask |= m
