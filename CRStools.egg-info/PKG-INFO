@@ -11,6 +11,7 @@ Requires-Dist: numpy
 Requires-Dist: healpy
 Requires-Dist: astropy
 Requires-Dist: scikit-learn
+Requires-Dist: plotastro
 Dynamic: author
 Dynamic: author-email
 Dynamic: home-page

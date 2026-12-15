@@ -2,6 +2,7 @@ README.md
 setup.py
 CRStools/__init__.py
 CRStools/_version.py
+CRStools/skymap.py
 CRStools/utils.py
 CRStools.egg-info/PKG-INFO
 CRStools.egg-info/SOURCES.txt

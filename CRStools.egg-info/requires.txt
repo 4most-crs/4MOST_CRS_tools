@@ -3,3 +3,4 @@ numpy
 healpy
 astropy
 scikit-learn
+plotastro
