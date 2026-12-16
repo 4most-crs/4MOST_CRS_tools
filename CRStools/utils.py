@@ -448,7 +448,7 @@ def get_4most_s8foot(ra, dec, regions=['ngc', 'sgc'], survey=None, if_deg=True, 
 
     if survey is not None:
         if survey.lower() in ["lrg", "bg"]:
-            surv = survey.lower()
+            surv = "_"+survey.lower()
         else:
             warnings.warn(
                 f'Unrecognized survey {survey!r}. Use "lrg" or "bg". '
@@ -458,11 +458,10 @@ def get_4most_s8foot(ra, dec, regions=['ngc', 'sgc'], survey=None, if_deg=True, 
             surv = ""
     else: surv = ""
 
-    surv = "_"+surv
     for reg in regions:
         if use_old_fp: polygon = Path(np.load(os.path.join(polygon_dir,f'4most_{reg.lower()}_newfootprint.npy'), allow_pickle=True))
 
-        else: polygon = Path(np.load(os.path.join(polygon_dir,f'4most_{reg.lower()}{surv.lower()}_newfootprint_V2.npy'), allow_pickle=True))
+        else: polygon = Path(np.load(os.path.join(polygon_dir,f'4most_{reg.lower()}{surv.lower()}_newfootprint_v2.npy'), allow_pickle=True))
         
         m = polygon.contains_points(np.array([ra,dec]).T)
         m &= dec < np.radians(-20)
