@@ -18,6 +18,6 @@ setup(name=package_basename,
       license='GPLv3',
       url='https://github.com/4most-crs/4MOST_CRS_tools',
       install_requires=['matplotlib', 'numpy', 'healpy', 'astropy', 'scikit-learn', 'plotastro'],
-      #package_data={package_basename: ['*.mplstyle', 'data/*']},
+      package_data={package_basename: ['mask_fp/*', 'data/*']},
       packages=[package_basename]
 )
