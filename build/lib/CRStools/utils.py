@@ -400,34 +400,42 @@ def is_in_DES(ra, dec, polygon_dir=None):
     polygon =   (np.load(os.path.join(polygon_dir, 'des_footprint.npy'), allow_pickle=True).T)
     return polygon.contains_points(np.array([ra, dec]).T)
 
-def get_4most_s8foot(ra, dec, regions=['ngc', 'sgc'], if_deg=True, polygon_dir=None):
-    '''
-        Return mask where True values are position inside the 4most S8 footprint. Caveat: The initial polygons are rotated by 115 degrees.  
-        
-        Parameters
-        ----------
-        ra : array-like
-            Right Ascension in radians or degrees.
-        
-        dec : array-like
-            Declination in radians or degrees.
-            
-        (Optional) 
-            
-        reg: str or list,  default: ['ngc', 'sgc']
-            Region to apply the mask, 'ngc' or 'sgc' only
-            
-        if_deg: bool,  default: True
-            Set True if ra and dec are given in degrees.
-        
-        polygon_dir: str, default:'/pscratch/sd/a/arocher/4MOST'
-            Path of the directory where polygons are stored
+def get_4most_s8foot(ra, dec, regions=['ngc', 'sgc'], survey=None, if_deg=True, polygon_dir=None, use_old_fp=False):
+    """Return a mask selecting positions in the 4MOST S8 footprint.
 
-        Returns
-        -------
-        bool array-like
-            mask with True values are position inside the polygon
-    '''
+    Parameters
+    ----------
+    ra, dec : array-like
+        One-dimensional right ascension and declination arrays of equal length.
+    regions : str or iterable of str, optional
+        Galactic caps to include. Use "ngc", "sgc", or both (the default).
+        Cap names are case-insensitive.
+    survey : str or None, optional
+        Surveys to include. Use "lrg", "bg" or None for both, converted to lowercase.
+        The default, None, is treated as an empty prefix.
+    if_deg : bool, optional
+        Pass equatorial coordinates in degrees when True (the default).
+        When False, pass radians in the polygon frame, with right ascension
+        centered at 115 degrees and increasing to the left.
+    polygon_dir : str or os.PathLike or None, optional
+        Directory containing the polygon files. Defaults to the package's
+        `mask_fp` directory.
+    use_old_fp : bool, optional
+        Select legacy files named `4most_{region}_newfootprint.npy` when True.
+        The default, False, selects V2 files named
+        `4most_{survey}_{region}_newfootprint_V2.npy`.
+
+    Returns
+    -------
+    ndarray of bool
+        One value per input position. True means the position lies inside at
+        least one selected polygon and has declination strictly below -20 degrees.
+
+    Raises
+    ------
+    FileNotFoundError
+        A polygon file for a selected cap is missing from `polygon_dir`.
+    """
     
     if polygon_dir is None: 
          polygon_dir = os.path.join(os.path.dirname(__file__), 'mask_fp')
@@ -438,8 +446,24 @@ def get_4most_s8foot(ra, dec, regions=['ngc', 'sgc'], if_deg=True, polygon_dir=N
     mask = np.ones_like(ra) == 0
     regions = [regions] if isinstance(regions, str) else regions
 
+    if survey is not None:
+        if survey.lower() in ["lrg", "bg"]:
+            surv = survey.lower()
+        else:
+            warnings.warn(
+                f'Unrecognized survey {survey!r}. Use "lrg" or "bg". '
+                "Using the combined LRG and BG footprint.",
+                stacklevel=2,
+            )
+            surv = ""
+    else: surv = ""
+
+    surv = "_"+surv
     for reg in regions:
-        polygon = Path(np.load(os.path.join(polygon_dir,f'4most_{reg.lower()}_newfootprint.npy'), allow_pickle=True))
+        if use_old_fp: polygon = Path(np.load(os.path.join(polygon_dir,f'4most_{reg.lower()}_newfootprint.npy'), allow_pickle=True))
+
+        else: polygon = Path(np.load(os.path.join(polygon_dir,f'4most_{reg.lower()}{surv.lower()}_newfootprint_V2.npy'), allow_pickle=True))
+        
         m = polygon.contains_points(np.array([ra,dec]).T)
         m &= dec < np.radians(-20)
         mask |= m

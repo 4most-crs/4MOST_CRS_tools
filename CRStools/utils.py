@@ -446,16 +446,17 @@ def get_4most_s8foot(ra, dec, regions=['ngc', 'sgc'], survey=None, if_deg=True, 
     mask = np.ones_like(ra) == 0
     regions = [regions] if isinstance(regions, str) else regions
 
-    if survey.lower() in ["lrg", "bg"]:
-        surv = survey.lower()
-    else:
-            if survey.lower() not in ["lrg", "bg"]:
-                warnings.warn(
-                    f'Unrecognized survey {survey!r}. Use "lrg" or "bg". '
-                    "Using the combined LRG and BG footprint.",
-                    stacklevel=2,
-                )
+    if survey is not None:
+        if survey.lower() in ["lrg", "bg"]:
+            surv = survey.lower()
+        else:
+            warnings.warn(
+                f'Unrecognized survey {survey!r}. Use "lrg" or "bg". '
+                "Using the combined LRG and BG footprint.",
+                stacklevel=2,
+            )
             surv = ""
+    else: surv = ""
 
     surv = "_"+surv
     for reg in regions:
